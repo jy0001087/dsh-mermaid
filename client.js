@@ -108,31 +108,69 @@ window.__ModuleLoader__.load({
         })
         return d2BootPromise
       }
-      const renderD2Svg = (code, dark) => {
+      const renderD2Svg = (code, dark, sketch) => {
         // All fields are required by the wasm ABI (missing keys panic).
-        const out = globalThis.d2RenderSVG({
-          dsl: code, dark, sketch: false, center: true, padding: 8, scale: 1,
+        const raw = globalThis.d2RenderSVG({
+          dsl: code, dark, sketch, center: true, padding: 8, scale: 1,
         })
-        const parsed = typeof out === 'string' ? JSON.parse(out) : out
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
         const errText = parsed.d2Error || parsed.userError || parsed.error
         if (errText) throw new Error(errText)
-        return parsed.svg
+        return recolor(parsed.svg, dark ? DARK_PALETTE : LIGHT_PALETTE)
+      }
+
+      // The wasm hardcodes its themes (NeutralGrey / DarkFlagship), but every
+      // color flows through semantic CSS classes (N1..N7 neutrals, B1..B6
+      // accents, AA/AB container shades) inside the embedded stylesheet.
+      // Rewriting those class values re-themes any render without touching
+      // the wasm. Keyed by class name, so it works over either built-in theme.
+      const LIGHT_PALETTE = {
+        N1: '#1a2233', N2: '#4c566a', N3: '#8b93a7', N4: '#c8cfdd',
+        N5: '#dde3ee', N6: '#eef2f9', N7: '#ffffff',
+        B1: '#2563eb', B2: '#3b82f6', B3: '#60a5fa', B4: '#93c5fd',
+        B5: '#bfdbfe', B6: '#dbeafe',
+        AA2: '#dbeafe', AA4: '#eef2f9', AA5: '#f6f8fc',
+        AB4: '#e3eaf6', AB5: '#f1f5fb',
+      }
+      const DARK_PALETTE = {
+        N1: '#e6ebf5', N2: '#b8c0d4', N3: '#8892ab', N4: '#4a5470',
+        N5: '#39415c', N6: '#2b3350', N7: '#161c30',
+        B1: '#7aa2f7', B2: '#89b4fa', B3: '#a5c2ff', B4: '#5d76b3',
+        B5: '#414e78', B6: '#303a5c',
+        AA2: '#414e78', AA4: '#303a5c', AA5: '#262e49',
+        AB4: '#333d61', AB5: '#242b45',
+      }
+      function recolor(svg, target) {
+        try {
+          const css = [...svg.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)]
+            .map(m => m[1]).join('\n')
+          const map = {}
+          for (const m of css.matchAll(/\.(?:fill|stroke|color)-(\w+)\s*\{([^}]*)\}/g)) {
+            const cls = m[1]
+            if (!(cls in target)) continue
+            const cur = m[2].match(/(?:fill|stroke|color):\s*(#[0-9A-Fa-f]{3,8})/)
+            if (cur) map[cur[1].toUpperCase()] = target[cls]
+          }
+          let out = svg
+          for (const [from, to] of Object.entries(map)) out = out.split(from).join(to)
+          return out
+        } catch { /* recolor is cosmetic only */ return svg }
       }
 
       // ---------- block rendering ----------
       const handled = new WeakSet()
 
-      const renderBlock = async (block, lang) => {
-        if (handled.has(block)) return
-        handled.add(block)
+      const paint = async (block, lang, sketch) => {
         const pre = block.querySelector('pre')
         if (pre === null || typeof pre.textContent !== 'string') return
         const code = pre.textContent
+        block.querySelector('.dsh-mermaid-figure')?.remove()
+        block.querySelector('.dsh-mermaid-err')?.remove()
         try {
           let svg
           if (lang === 'd2') {
             await bootD2()
-            svg = renderD2Svg(code, isDark())
+            svg = renderD2Svg(code, isDark(), sketch)
           } else {
             const mermaid = await loadMermaid()
             ensureMermaidInit(mermaid)
@@ -143,22 +181,34 @@ window.__ModuleLoader__.load({
           }
           const fig = document.createElement('div')
           fig.className = 'dsh-mermaid-figure'
-          fig.title = '点击切换 图 / 源码'
+          fig.title = '点击切换 图 / 源码 · 双击切换手绘风格'
           fig.innerHTML = svg
           fig.addEventListener('click', () => {
             block.setAttribute('data-dsh-mode',
               block.getAttribute('data-dsh-mode') === 'svg' ? 'code' : 'svg')
           })
+          fig.addEventListener('dblclick', (ev) => {
+            ev.preventDefault()
+            if (lang !== 'd2') return
+            const next = block.dataset.dshSketch === '1' ? '' : '1'
+            block.dataset.dshSketch = next
+            void paint(block, lang, next === '1')
+          })
           block.classList.add('dsh-mermaid-block')
           block.appendChild(fig)
           block.setAttribute('data-dsh-mode', 'svg')
         } catch (err) {
-          block.querySelector('.dsh-mermaid-err')?.remove()
           const errEl = document.createElement('div')
           errEl.className = 'dsh-mermaid-err'
           errEl.textContent = `${lang} 渲染失败: ${err instanceof Error ? err.message : String(err)}`
           block.appendChild(errEl)
         }
+      }
+
+      const renderBlock = async (block, lang) => {
+        if (handled.has(block)) return
+        handled.add(block)
+        await paint(block, lang, false)
       }
 
       // The banner div's class is CSS-module hashed; identify diagram blocks
