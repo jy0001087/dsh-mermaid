@@ -1,0 +1,5 @@
+# dsh-mermaid only extends the Web profile: it renders mermaid code blocks
+# in the chat flow client-side and needs no host services.
+- insert:
+    - id: mermaid-render
+      name: dsh-mermaid
